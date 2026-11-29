@@ -37,15 +37,23 @@ public class Sentinel1Service {
 
     /** VV sigma0 above this (dB) counts as a strong metallic scatterer. */
     static final double BRIGHT_DB = -3.0;
-    static final int HULL_MIN_PIXELS = 6;
+    static final int HULL_MIN_PIXELS = 3;
+    /** VV sigma0 below this (dB) counts as open water. */
+    static final double WATER_DB = -15.0;
+    /** A bright pixel counts as "on water" if at least this many of its 8 neighbours are water. */
+    static final int WATER_NEIGHBOURS = 3;
 
+    /** Water (< -15 dB) transparent, strong reflectors (> 0 dB) opaque amber, rest faint cyan. */
     private static final String VIS_EVALSCRIPT = """
             //VERSION=3
             function setup() { return { input: ["VV", "dataMask"], output: { bands: 4 } }; }
             function evaluatePixel(s) {
+              if (!s.dataMask) return [0, 0, 0, 0];
               var db = 10 * Math.log10(Math.max(s.VV, 0.00001));
-              var v = Math.min(1, Math.max(0, (db + 25) / 25));
-              return [v * 0.35, v, v, s.dataMask * (0.25 + 0.7 * v)];
+              if (db < -15) return [0, 0, 0, 0];
+              if (db > 0) return [1.0, 0.82, 0.1, 1.0];
+              var t = (db + 15) / 15;
+              return [0.35, 0.85, 0.95, 0.12 + 0.33 * t];
             }
             """;
 
@@ -144,8 +152,9 @@ public class Sentinel1Service {
     public Map<String, Object> berthCheck(Berth berth) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("berth", berth.id());
-        out.put("method", "Sentinel-1 VV sigma0 threshold > " + BRIGHT_DB + " dB, >= " + HULL_MIN_PIXELS
-                + " px (prototype detector, not calibrated per berth; quay structures also reflect strongly)");
+        out.put("method", "Sentinel-1 VV sigma0 > " + BRIGHT_DB + " dB with >= " + WATER_NEIGHBOURS
+                + " of 8 neighbours < " + WATER_DB + " dB (bright object on water), >= " + HULL_MIN_PIXELS
+                + " px. Experimental, not calibrated per berth.");
         try {
             double halfM = 150;
             double dLat = halfM / 111_320;
@@ -157,18 +166,37 @@ public class Sentinel1Service {
             byte[] png = cdse.process(processBody(box, from, to, 30, 30, BERTH_EVALSCRIPT));
             BufferedImage img = ImageIO.read(new ByteArrayInputStream(png));
             Raster r = img.getRaster();
-            int valid = 0, bright = 0;
+            int w = r.getWidth(), h = r.getHeight();
+            double[][] dbs = new double[h][w];
+            boolean[][] ok = new boolean[h][w];
+            int valid = 0, bright = 0, water = 0, brightOnWater = 0;
             double maxDb = -99;
-            double sumX = 0, sumY = 0;
-            for (int y = 0; y < r.getHeight(); y++) {
-                for (int x = 0; x < r.getWidth(); x++) {
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
                     int v = r.getSample(x, y, 0);
                     if (v == 0) continue;
+                    ok[y][x] = true;
                     valid++;
-                    double db = v / 5.0 - 35;
-                    maxDb = Math.max(maxDb, db);
-                    if (db > BRIGHT_DB) {
-                        bright++;
+                    dbs[y][x] = v / 5.0 - 35;
+                    maxDb = Math.max(maxDb, dbs[y][x]);
+                    if (dbs[y][x] > BRIGHT_DB) bright++;
+                    if (dbs[y][x] < WATER_DB) water++;
+                }
+            }
+            double sumX = 0, sumY = 0;
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    if (!ok[y][x] || dbs[y][x] <= BRIGHT_DB) continue;
+                    int wn = 0;
+                    for (int dy = -1; dy <= 1; dy++) {
+                        for (int dx = -1; dx <= 1; dx++) {
+                            int nx = x + dx, ny = y + dy;
+                            if ((dx != 0 || dy != 0) && nx >= 0 && ny >= 0 && nx < w && ny < h
+                                    && ok[ny][nx] && dbs[ny][nx] < WATER_DB) wn++;
+                        }
+                    }
+                    if (wn >= WATER_NEIGHBOURS) {
+                        brightOnWater++;
                         sumX += x;
                         sumY += y;
                     }
@@ -177,11 +205,13 @@ public class Sentinel1Service {
             out.put("source", "COPERNICUS_LIVE");
             out.put("validPixels", valid);
             out.put("brightPixels", bright);
+            out.put("waterPixels", water);
+            out.put("brightOnWater", brightOnWater);
             out.put("maxVvDb", Math.round(maxDb * 10) / 10.0);
-            out.put("hullLikely", bright >= HULL_MIN_PIXELS);
-            if (bright > 0) {
-                double cx = sumX / bright / r.getWidth();
-                double cy = sumY / bright / r.getHeight();
+            out.put("hullLikely", brightOnWater >= HULL_MIN_PIXELS);
+            if (brightOnWater > 0) {
+                double cx = (sumX / brightOnWater + 0.5) / w;
+                double cy = (sumY / brightOnWater + 0.5) / h;
                 out.put("brightCentroid", Map.of(
                         "lat", box[3] - cy * (box[3] - box[1]),
                         "lon", box[0] + cx * (box[2] - box[0])));
