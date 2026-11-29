@@ -18,7 +18,7 @@ Gate states: `CARGO_RELEASE_PERMITTED` · `SECURITY_HOLD_DISCREPANCY` · `PNT_SP
 |---|---|
 | Copernicus Sentinel-1 GRD: latest acquisition over the Port of Hamburg (Catalog API) | **Real, live** via Copernicus Data Space Ecosystem |
 | Sentinel-1 VV backscatter overlay on the map (Process API, σ⁰, orthorectified) | **Real, live** |
-| Radar berth check (bright-scatterer threshold in a 300 m box around a berth) | **Real data, prototype detector**: not calibrated per berth; quay structures also reflect strongly |
+| Radar at berth (bright returns with ≥3 open-water neighbours in a 300 m box) | **Real data, experimental**: at 10 m resolution it cannot yet separate a moored hull from the quay, so it is shown as evidence, not a verdict |
 | Vessel names, IMOs, claimed positions, scenario SAR detections | **Synthetic fixtures** |
 | Galileo OSNMA statuses | **Synthetic fixtures**: no live I/NAV verification in this build |
 | Ed25519 decision receipts | Real cryptography, **development key** (not hardware-attested) |
@@ -67,6 +67,9 @@ CDSE credentials: register at dataspace.copernicus.eu → Sentinel Hub dashboard
 Without credentials the app still runs; only the live Sentinel-1 layer is disabled. Successful live results are cached in `.runtime/` for offline demos.
 
 ## REST API (TOS / PCS integration)
+
+Interactive OpenAPI docs: http://localhost:8080/swagger-ui.html
+
 
 | Method | Path | Purpose |
 |---|---|---|
