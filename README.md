@@ -38,6 +38,20 @@ Scenario D shows why both layers are needed. The Galileo signal is authentic, bu
 
 ## Run
 
+### Docker Compose (recommended)
+
+```bash
+# optional, enables live Copernicus: .env.local with CDSE_CLIENT_ID=... / CDSE_CLIENT_SECRET=...
+docker compose up -d --build
+# open http://localhost:8080   (healthcheck: /api/health)
+docker compose logs -f
+docker compose down
+```
+
+`.env.local` is passed in via `env_file` and is never baked into the image. `./.runtime` is mounted as a volume, so the Sentinel-1 cache and the Ed25519 dev key survive container restarts and the demo keeps working offline.
+
+### Local (Maven)
+
 Requirements: JDK 21+, Maven (or IntelliJ IDEA's bundled Maven).
 
 ```bash

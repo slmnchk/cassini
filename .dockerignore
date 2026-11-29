@@ -1,0 +1,10 @@
+.git
+.idea
+target
+.runtime
+.env
+.env.local
+*.iml
+.DS_Store
+CLAUDE.md
+init.md

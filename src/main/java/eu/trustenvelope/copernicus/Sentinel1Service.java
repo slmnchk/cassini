@@ -186,11 +186,43 @@ public class Sentinel1Service {
                         "lat", box[3] - cy * (box[3] - box[1]),
                         "lon", box[0] + cx * (box[2] - box[0])));
             }
+            out.put("fetchedAt", Instant.now().toString());
+            writeBerthCache(berth.id(), out);
         } catch (Exception e) {
+            String reason = describe(e);
+            log.warn("Sentinel-1 berth check {} failed: {}", berth.id(), reason);
+            Map<String, Object> disk = readBerthCache(berth.id());
+            if (disk != null) {
+                Map<String, Object> m = withSource(disk, "CACHED_FROM_PREVIOUS_LIVE_RUN");
+                m.put("liveError", reason);
+                return m;
+            }
             out.put("source", "UNAVAILABLE");
-            out.put("reason", describe(e));
+            out.put("reason", reason);
         }
         return out;
+    }
+
+    private static Path berthCachePath(String berthId) {
+        return CACHE_DIR.resolve("s1-berth-" + berthId.replaceAll("[^A-Za-z0-9_-]", "_") + ".json");
+    }
+
+    private void writeBerthCache(String berthId, Map<String, Object> result) {
+        try {
+            Files.createDirectories(CACHE_DIR);
+            Files.writeString(berthCachePath(berthId), json.writeValueAsString(result));
+        } catch (Exception e) {
+            log.warn("Could not write berth cache for {}: {}", berthId, e.getMessage());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> readBerthCache(String berthId) {
+        try {
+            Path p = berthCachePath(berthId);
+            if (Files.exists(p)) return json.readValue(Files.readString(p), Map.class);
+        } catch (Exception ignored) { }
+        return null;
     }
 
     // ---------------------------------------------------------------- internals
