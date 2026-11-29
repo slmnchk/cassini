@@ -1,0 +1,9 @@
+target/
+.runtime/
+.env.local
+.env
+.idea/
+*.iml
+.venv/
+__pycache__/
+.DS_Store

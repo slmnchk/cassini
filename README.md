@@ -1,77 +1,88 @@
-# TrustEnvelope - CASSINI Hackathon MVP
+# TrustEnvelope: PNT Firewall for Automated Ports
 
-**Challenge 1: Cybersecurity for space-based strategic enablers**
+**12th CASSINI Hackathon · Challenge 1: Cybersecurity for space-based strategic enablers · Hub Darmstadt**
 
-TrustEnvelope is a local, runnable prototype of a **decision-level positioning, navigation and timing (PNT) firewall**. It combines navigation-message authentication status, an independent position observation, and a conservative reachable-position envelope to decide whether a simulated port cargo-release operation should proceed.
+TrustEnvelope is a decision-level **Positioning, Navigation & Timing (PNT) firewall** that sits in front of a port's Terminal Operating System (TOS) / Port Community System (PCS). Before cargo is released to a vessel, it cross-checks the vessel's claimed GNSS/AIS position against two independent European space assets:
 
-The three built-in scenarios are **synthetic demonstrations**. The project currently **does not** cryptographically verify live or recorded Galileo I/NAV messages. That integration is a separate work item, and the UI labels all scenario authentication statuses accordingly. Never describe scenario C as an over-the-air spoofing exploit.
+| Layer | EU space asset | Question it answers |
+|---|---|---|
+| Cryptographic signal layer | **Galileo OSNMA** | Was the navigation message really broadcast by Galileo, or by a terrestrial spoofer? |
+| Physical observation layer | **Copernicus Sentinel-1 SAR** | Is there actually a metallic hull at the claimed berth, independent of the ship's transponder? |
+| Kinematic layer | (policy) | Could the vessel physically have reached the claimed position since its last trusted fix? |
 
-## Quick start
+Gate states: `CARGO_RELEASE_PERMITTED` · `SECURITY_HOLD_DISCREPANCY` · `PNT_SPOOF_LOCKED`. The engine is fail-closed: cargo is released only when every check passes.
 
-From the `trustenvelope` directory:
+## What is real and what is simulated
+
+| Component | Status |
+|---|---|
+| Copernicus Sentinel-1 GRD: latest acquisition over the Port of Hamburg (Catalog API) | **Real, live** via Copernicus Data Space Ecosystem |
+| Sentinel-1 VV backscatter overlay on the map (Process API, σ⁰, orthorectified) | **Real, live** |
+| Radar berth check (bright-scatterer threshold in a 300 m box around a berth) | **Real data, prototype detector**: not calibrated per berth; quay structures also reflect strongly |
+| Vessel names, IMOs, claimed positions, scenario SAR detections | **Synthetic fixtures** |
+| Galileo OSNMA statuses | **Synthetic fixtures**: no live I/NAV verification in this build |
+| Ed25519 decision receipts | Real cryptography, **development key** (not hardware-attested) |
+
+This is **not** an over-the-air spoofing tool and makes no claim of RF-level detection. Sentinel-1 revisits Hamburg every 1–3 days, so SAR is used as periodic physical corroboration, not real-time tracking.
+
+## Scenarios
+
+| | Vessel | OSNMA | SAR Δd | Naive geofence | OSNMA only | **TrustEnvelope** |
+|---|---|---|---|---|---|---|
+| A | MV Nordic Star | AUTHENTICATED | 18 m | ALLOW | ALLOW | **PERMITTED** |
+| B | MV Baltic Rogue | INCONCLUSIVE | 7.8 km | ALLOW | HOLD | **SECURITY HOLD** |
+| C | MV Phantom Tide | TAMPERED_OR_ABSENT | 480 m | ALLOW | DENY | **PNT SPOOF LOCKED** |
+| D | MV Silent Meridian | AUTHENTICATED | 1.2 km | ALLOW | **ALLOW** | **SECURITY HOLD** |
+
+Scenario D shows why both layers are needed. The Galileo signal is authentic, but the reported fix is false, and only the physical Copernicus observation catches it.
+
+## Run
+
+Requirements: JDK 21+, Maven (or IntelliJ IDEA's bundled Maven).
 
 ```bash
-python3 -m pip install -r requirements.txt
-python3 -m uvicorn backend.api:app --reload --host 127.0.0.1 --port 8000
+# optional, enables live Copernicus: create .env.local in the project root (never commit it)
+# CDSE_CLIENT_ID=...
+# CDSE_CLIENT_SECRET=...
+mvn spring-boot:run
+# open http://localhost:8080
+mvn test
 ```
 
-Visit **http://127.0.0.1:8000**. The UI and API are served by one process, with no frontend build step or paid APIs.
+CDSE credentials: register at dataspace.copernicus.eu → Sentinel Hub dashboard → User settings → OAuth clients → Create.
+Without credentials the app still runs; only the live Sentinel-1 layer is disabled. Successful live results are cached in `.runtime/` for offline demos.
 
-Run the tests:
+## REST API (TOS / PCS integration)
 
-```bash
-python3 -m unittest discover -s tests -v
-```
-
-Optional: save a signed receipt in the UI and test its signature via the **Verify receipt** button. The prototype stores a **development signing key** in `.runtime/`; this key is not trusted production hardware, and the file must never be committed.
-
-An additional standalone verifier is available at `scripts/verify_receipt.py`. Copy the receipt JSON into `receipt.json`, retrieve the public key from `GET /api/public-key`, and run:
-
-```bash
-python3 scripts/verify_receipt.py --receipt receipt.json --public-key YOUR_BASE64_KEY
-```
-
-## System behavior
-
-| Scenario | Naive geofence | OSNMA-only gate | TrustEnvelope |
-|---|---|---|---|
-| Normal arrival | ALLOW | ALLOW | ALLOW |
-| Modified navigation message | ALLOW | DENY | DENY |
-| Authentic messages but misleading reported fix | ALLOW | ALLOW | DENY |
-
-All three are deterministic fixtures; these results are not empirical field-test performance rates.
-
-## Core policy
-
-The demo protects `RELEASE_CARGO` using an axis-aligned rectangular terminal geofence measured in **local metres**, not latitude/longitude. It requires:
-
-1. Authenticated Galileo navigation-message **status** from an identified evidence source.
-2. An independent observed position within a configured tolerance of the reported position.
-3. A recently corroborated motion anchor with a conservative reachable region **entirely inside** the permitted geofence.
-
-The demonstration model uses a reachable circle with radius
-
-`r = initial_uncertainty_m + initial_speed_bound_mps * elapsed_s + 0.5 * max_acceleration_mps2 * elapsed_s**2`.
-
-This is a conservative *illustrative* motion bound, not a GNSS-derived certified integrity protection level.
-
-In production, evidence statuses must be created by trusted upstream receiver/sensor adapters - not passed as arbitrary client JSON. The demo is deliberately simple so the team can scrutinize each policy decision.
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/scenarios` | List demo scenarios |
+| GET | `/api/scenarios/{id}` | Scenario evidence + evaluation + signed receipt |
+| POST | `/api/evaluate` | Evaluate an arbitrary cargo-release request (`EvaluationRequest` JSON) |
+| GET | `/api/berths` | Berth registry |
+| GET | `/api/sentinel1/latest` | Latest real Sentinel-1 scene over the port |
+| GET | `/api/sentinel1/port-image.png` | Real VV backscatter overlay |
+| GET | `/api/sentinel1/berth-check?berth=B4` | Real radar brightness check at a berth |
+| GET | `/api/public-key` · POST `/api/verify` | Ed25519 receipt verification (NIS2 audit trail) |
 
 ## Architecture
 
-- `backend/scenarios.py`: deterministic A/B/C input fixtures.
-- `backend/geometry.py`: geofence and reachability calculations.
-- `backend/policy.py`: action-gating decision engine.
-- `backend/receipts.py`: cryptographic signing and verification of decision records.
-- `backend/api.py`: FastAPI endpoints and static UI serving.
-- `frontend/`: dependency-free operator dashboard.
-- `tests/`: scenario and receipt tests.
+Single Spring Boot 3 / Java 21 service, no database, no external services required for the scenario demo.
 
-## Next engineering milestone - real OSNMA evidence
+- `policy/PolicyEngine`: fail-closed decision rules and baseline comparison
+- `scenario/ScenarioRepository`: synthetic A–D fixtures
+- `copernicus/CdseClient`, `Sentinel1Service`: OAuth2 client-credentials + Sentinel Hub Catalog/Process APIs on CDSE
+- `receipt/ReceiptService`: Ed25519-signed, expiring decision receipts (JDK crypto, no extra libs)
+- `static/`: Tailwind + Leaflet (CARTO Dark Matter) operator dashboard
 
-1. Obtain a known-valid recorded Galileo I/NAV input and trusted key material using [official GSC guidance](https://www.gsc-europa.eu/galileo/services/galileo-open-service-navigation-message-authentication-osnma).
-2. Run [Algafix OSNMAlib](https://github.com/Algafix/OSNMA) on the recorded file or Galmon-derived source and **inspect the actual result**.
-3. Add a trusted OSNMA-adapter process that emits `AUTHENTICATED`, `FAILED`, or `UNAVAILABLE`, together with timestamps, receiver provenance, and evidence digests. Do not relabel synthetic fixtures as real.
-4. Add tests with both official successful and unsuccessful authentication vectors. Keep recorded results separate from simulated position-deception cases.
+## Business model (summary)
 
-For the event's schedule and pitch claims, refer to the previously saved TrustEnvelope decision dossier.
+- **Buyer:** port authority / terminal operator (NIS2 "essential entity", transport sector)
+- **User:** terminal dispatcher, customs officer
+- B2B SaaS per terminal + per-API-call tier for PCS vendors; the signed receipts serve as evidence for NIS2 incident reporting.
+
+## Next milestones
+
+1. Real OSNMA evidence: run [OSNMAlib](https://github.com/Algafix/OSNMA) on recorded Galileo I/NAV with the official GSC public key and Merkle root; emit `AUTHENTICATED/FAILED/UNAVAILABLE` from a trusted receiver adapter.
+2. Replace the threshold detector with a CFAR ship detector (or an APEx/openEO ship-detection service) and berth water-polygons.
+3. Fuse with AIS feeds to flag dark-fleet behaviour automatically.
